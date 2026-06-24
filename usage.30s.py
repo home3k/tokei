@@ -298,6 +298,9 @@ def _empty_qoder():
                   "duration": 0, "ctx_sum": 0.0, "ctx_count": 0} for k in RANGE_KEYS}
     return {"ranges": ranges, "quota": None, "model": None}
 
+def _empty_qodercli():
+    return {"ranges": _empty_token_ranges()}
+
 
 def _empty_hermes():
     ranges = {k: {"in": 0, "out": 0, "cr": 0, "cw": 0, "reason": 0,
@@ -956,6 +959,82 @@ def scan_qoder(bounds, cache):
         pass
 
     return {"ranges": B, "quota": quota, "model": model}
+
+
+# ---------- Qoder CLI ----------
+# JSONL: ~/.qoder/projects/<proj>/<session>.jsonl (same format as Claude Code)
+
+def scan_qoder_cli(bounds, cache):
+    fc = cache.setdefault("qodercli", {})
+    B = _empty_token_ranges()
+
+    proj_dir = os.path.join(QODER_DIR, "projects")
+    if not os.path.isdir(proj_dir):
+        return {"ranges": B}
+
+    stale = set(fc.keys())
+
+    for f in glob.glob(os.path.join(proj_dir, "**", "*.jsonl"), recursive=True):
+        stale.discard(f)
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        sig = f"{st.st_mtime}:{st.st_size}"
+        entry = fc.get(f)
+        if not entry or entry.get("sig") != sig:
+            days = {}
+            seen_mids = set()
+            try:
+                with open(f, "r", encoding="utf-8", errors="ignore") as fh:
+                    for line in fh:
+                        if '"usage"' not in line:
+                            continue
+                        try:
+                            o = json.loads(line)
+                        except Exception:
+                            continue
+                        if o.get("type") != "assistant":
+                            continue
+                        msg = o.get("message") or {}
+                        u = msg.get("usage")
+                        if not u:
+                            continue
+                        mid = msg.get("id")
+                        if mid:
+                            if mid in seen_mids:
+                                continue
+                            seen_mids.add(mid)
+                        dt = parse_ts(o.get("timestamp", ""))
+                        if dt is None:
+                            continue
+                        dt = dt.astimezone()
+                        inp = u.get("input_tokens", 0) or 0
+                        out = u.get("output_tokens", 0) or 0
+                        cr = u.get("cache_read_input_tokens", 0) or 0
+                        cw = u.get("cache_creation_input_tokens", 0) or 0
+                        model = msg.get("model") or ""
+                        if inp + out + cr + cw == 0:
+                            continue
+                        dk = dt.date().isoformat()
+                        day = days.setdefault(dk, _empty_token_day())
+                        _add_token_usage(day, inp, out, cr, cw, 0, 0.0, model)
+            except OSError:
+                continue
+            fc[f] = {"sig": sig, "days": days}
+
+    for p in stale:
+        fc.pop(p, None)
+
+    for f, entry in fc.items():
+        for dk, day in entry.get("days", {}).items():
+            try:
+                d = date.fromisoformat(dk)
+            except ValueError:
+                continue
+            for k in classify_date(d, bounds):
+                _merge_token_day(B[k], day, f)
+    return {"ranges": B}
 
 
 # ---------- Hermes ----------
