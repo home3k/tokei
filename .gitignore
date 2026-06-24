@@ -1,0 +1,9 @@
+.build/
+*.app/
+*.dmg
+.DS_Store
+__pycache__/
+.wrangler/
+.playwright-mcp/
+*.png
+tokei-article.md
